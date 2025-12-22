@@ -17,10 +17,10 @@ import anthropic
 class PRFeatureAnalyzer:
     """Analyzes PRs and groups them by features using Claude AI"""
     
-    def __init__(self, api_key: str, model: str = "claude-sonnet-4-20250514"):
+    def __init__(self, api_key: str, model: str = "claude-sonnet-4-5-20250514"):
         self.client = anthropic.Anthropic(api_key=api_key)
         self.model = model
-        self.max_prs_per_batch = 50  # Process in batches to avoid token limits
+        self.max_prs_per_batch = None  # None means process all PRs in one batch
     
     def read_prs(self, input_file: str) -> List[Dict]:
         """Read PRs from grouped CSV file"""
@@ -202,11 +202,21 @@ Now, analyze these PRs and group them into logical feature groups. Return ONLY t
             return []
     
     def analyze_all_prs(self, prs: List[Dict]) -> List[Dict]:
-        """Analyze all PRs in batches and combine results"""
+        """Analyze all PRs in batches (or all at once if batch size is None) and combine results"""
         
         all_feature_groups = []
         
-        # Split into batches
+        # If no batch size specified, process all PRs at once
+        if self.max_prs_per_batch is None:
+            print(f"\n{'='*70}")
+            print(f"Analyzing all {len(prs)} PRs in a single batch...")
+            print(f"{'='*70}")
+            
+            batch_groups = self.analyze_batch(prs, 1, 1)
+            all_feature_groups.extend(batch_groups)
+            return all_feature_groups
+        
+        # Otherwise, split into batches
         total_batches = (len(prs) + self.max_prs_per_batch - 1) // self.max_prs_per_batch
         
         for i in range(0, len(prs), self.max_prs_per_batch):
@@ -410,7 +420,7 @@ Environment Variables:
     
     parser.add_argument(
         '--input',
-        default='grouped_prs_with_categories.csv',
+        default='core_prs_grouped.csv',
         help='Input CSV file with grouped PRs'
     )
     parser.add_argument(
@@ -419,8 +429,8 @@ Environment Variables:
     )
     parser.add_argument(
         '--model',
-        default='claude-sonnet-4-20250514',
-        help='Claude model to use (default: claude-sonnet-4-20250514)'
+        default='claude-sonnet-4-5-20250514',
+        help='Claude model to use (default: claude-sonnet-4-5-20250514)'
     )
     parser.add_argument(
         '--output-report',
@@ -440,8 +450,8 @@ Environment Variables:
     parser.add_argument(
         '--batch-size',
         type=int,
-        default=50,
-        help='Number of PRs to analyze per batch (default: 50)'
+        default=None,
+        help='Number of PRs to analyze per batch (default: None - process all at once)'
     )
     
     args = parser.parse_args()
@@ -463,13 +473,14 @@ Environment Variables:
     print("="*70)
     print(f"Input file: {args.input}")
     print(f"Model: {args.model}")
-    print(f"Batch size: {args.batch_size}")
+    print(f"Batch size: {args.batch_size if args.batch_size else 'All PRs at once'}")
     print()
     
     try:
         # Initialize analyzer
         analyzer = PRFeatureAnalyzer(api_key=api_key, model=args.model)
-        analyzer.max_prs_per_batch = args.batch_size
+        if args.batch_size is not None:
+            analyzer.max_prs_per_batch = args.batch_size
         
         # Read PRs
         prs = analyzer.read_prs(args.input)

@@ -176,44 +176,74 @@ class AzureDevOpsAnalyzer(PRAnalyzer):
         return prs
     
     def get_changed_files(self, pr_id: int) -> List[str]:
-        # Get commits in the PR
-        commits_url = f"{self.base_url}/pullRequests/{pr_id}/commits?api-version=7.0"
-        r = self.session.get(commits_url)
-        r.raise_for_status()
-        commits = r.json().get("value", [])
-        
-        if not commits:
-            print(f"  ⚠ No commits found for PR #{pr_id}")
-            return []
-        
+        """
+        Get changed files using PR iterations API - this gets the actual PR changes,
+        not all commits which might include already-merged changes from the base branch
+        """
         files = set()
         
-        # Get changes for each commit
-        for commit in commits:
-            commit_id = commit["commitId"]
-            changes_url = f"{self.base_url}/commits/{commit_id}/changes?api-version=7.0"
+        # First, get the list of iterations to find the latest one
+        iterations_url = f"{self.base_url}/pullRequests/{pr_id}/iterations?api-version=7.1"
+        
+        try:
+            r = self.session.get(iterations_url)
+            r.raise_for_status()
+            iterations = r.json().get("value", [])
             
-            try:
-                cr = self.session.get(changes_url)
-                cr.raise_for_status()
-                changes = cr.json().get("changes", [])
+            if not iterations:
+                print(f"  ⚠ No iterations found for PR #{pr_id}")
+                return []
+            
+            # Get the latest iteration ID (last in the list)
+            latest_iteration = iterations[-1]
+            iteration_id = latest_iteration.get("id")
+            
+            # Fetch changes for the latest iteration compared to base (compareTo=0 means compare to base)
+            skip = 0
+            top = 100
+            
+            while True:
+                changes_url = f"{self.base_url}/pullRequests/{pr_id}/iterations/{iteration_id}/changes"
+                params = {
+                    "api-version": "7.1",
+                    "$top": top,
+                    "$skip": skip,
+                    "$compareTo": 0  # Compare to base (original state)
+                }
                 
-                for c in changes:
-                    item = c.get("item", {})
+                cr = self.session.get(changes_url, params=params)
+                cr.raise_for_status()
+                data = cr.json()
+                
+                change_entries = data.get("changeEntries", [])
+                
+                if not change_entries:
+                    break
+                
+                for entry in change_entries:
+                    item = entry.get("item", {})
                     
-                    # Skip folders
-                    if item.get("isFolder", False):
+                    # Skip if no path
+                    path = item.get("path")
+                    if not path:
                         continue
                     
-                    path = item.get("path")
-                    if path:
-                        if path.startswith("/"):
-                            path = path[1:]
-                        files.add(path)
-            
-            except Exception as e:
-                print(f"  ⚠ Error fetching changes for commit {commit_id}: {e}")
-                continue
+                    # Remove leading slash
+                    if path.startswith("/"):
+                        path = path[1:]
+                    
+                    files.add(path)
+                
+                # Check if there are more changes
+                next_skip = data.get("nextSkip", 0)
+                if next_skip == 0 or len(change_entries) < top:
+                    break
+                
+                skip = next_skip
+        
+        except Exception as e:
+            print(f"  ⚠ Error fetching iteration changes for PR #{pr_id}: {e}")
+            return []
         
         return sorted(files)
 
